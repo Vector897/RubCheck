@@ -208,6 +208,20 @@ if mode == "ref":
     # 参考姿势是现场录入标准动作的依据。一旦录错，后面整个模型会被静默污染，
     # 而且没人会发现 —— 所以每拍一张就请 MiniCPM-V 核验，不过关就不让往下走。
     os.makedirs(REFDIR, exist_ok=True)
+    # 先把云端连接建起来：有问题要在开头就暴露，不要等拍完第一张才发现
+    if cloud_verify is not None:
+        okp, errp = cloud_verify.probe()
+        if okp:
+            print("云端核验就绪，模型 %s" % cloud_verify.MODEL, flush=True)
+        else:
+            # 可达性只判一次。连不上就整轮不核验，不要每一步都让人等着撞墙
+            print("云端连不上，本轮不做核验：%s" % errp, flush=True)
+            say("verify_skip")
+            t_s = time.time()
+            while time.time() - t_s < 3.0:
+                paint(cam.read(), "NO CLOUD", "enrollment will not be verified",
+                      None, image.COLOR_YELLOW)
+            cloud_verify = None
     todo = CLASSES if only is None else [CLASSES[only]]
     report = []
     for cid, name, how in todo:
@@ -246,7 +260,8 @@ if mode == "ref":
                   % (cid, attempt, res["ok"], res["answer"],
                      res.get("text", "").replace(chr(10), " ")[:70]), flush=True)
             report.append({"类": cid, "尝试": attempt, "通过": res["ok"],
-                           "云端判为": res["answer"], "描述": res.get("text", "")})
+                           "云端判为": res["answer"], "描述": res.get("text", ""),
+                           "错误": res.get("error")})
             if res["ok"] is not False:
                 break
 

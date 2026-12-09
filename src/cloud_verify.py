@@ -47,7 +47,22 @@ def _init():
     return _env, _creds
 
 
-def verify(path, step, retries=2, timeout=60):
+def probe(timeout=15):
+    """开工前先探一次云端。可达与否只判断一次，不要每一步都去撞墙。"""
+    try:
+        env, creds = _init()
+        payload = {"model": MODEL,
+                   "messages": [{"role": "user", "content": "回答一个字：好"}],
+                   "max_tokens": 5, "temperature": 0.0}
+        req = devsig.build(creds.signer, "POST", env.api_origin + "/v1/chat/completions",
+                           payload=payload, api_key=creds.api_key)
+        st, _ = map_http.send(req, env.hosts, timeout=timeout)
+        return st == 200, None
+    except Exception as e:
+        return False, "%s: %s" % (type(e).__name__, str(e)[:70])
+
+
+def verify(path, step, retries=3, timeout=60):
     """-> dict(ok, answer, text, latency, tokens, error)"""
     env, creds = _init()
     b64 = base64.b64encode(open(path, "rb").read()).decode()
@@ -76,7 +91,8 @@ def verify(path, step, retries=2, timeout=60):
                     "tokens": j.get("usage", {}).get("total_tokens", 0), "error": None}
         except Exception as e:
             last = "%s: %s" % (type(e).__name__, str(e)[:60])
-            time.sleep(1)
+            # 退避重试。现场网络不稳时 DNS 会连续失败几秒，固定 1 秒间隔撞不过去
+            time.sleep(2 ** _)
     # 网络不通时不要卡住现场：放行，但如实记下来
     return {"ok": None, "answer": -1, "text": "", "latency": 0.0,
             "tokens": 0, "error": last}

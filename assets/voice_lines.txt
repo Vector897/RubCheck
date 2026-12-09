@@ -23,4 +23,4 @@ natural|按平时洗手的样子自然地搓，动作幅度不限
 checking|正在核验这个姿势
 verify_ok|姿势正确，进入下一步
 verify_bad|姿势不对，请照着提示重做这一步
-verify_skip|网络不通，本次跳过核验
+verify_skip|云端暂时连不上，本次不做核验

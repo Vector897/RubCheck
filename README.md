@@ -113,6 +113,11 @@ Each completed session appends one record to `sessions.jsonl`:
  "完成步数": 6, "时长达标": true, "六步齐全": true}
 ```
 
+Keys, in order: total rubbing seconds, longest unbroken stretch, interruptions, seconds per
+step (palm-to-palm, back of hand, interlaced fingers, finger backs, thumb, fingertips), steps
+completed, duration threshold met, all six steps present. The log is written in Chinese
+because that is the deployment language; the field order is fixed.
+
 Pass a third argument to record the composed screen at that frame rate, then encode on the
 board and fetch the file:
 

@@ -8,13 +8,17 @@
 录完记得 systemctl start launcher
 """
 import os, sys, time
-from maix import camera, display, image, nn
+from maix import audio, camera, display, image, nn
 
 CAP_W, CAP_H = 640, 480 # 采集分辨率。不要用模型输入尺寸采集，否则拍的那一刻就丢光了分辨率
 REC_S   = 24.0          # 每类录制时长（秒）
 FPS_DT  = 0.2           # 采样间隔 -> 5Hz
 READY_S = 8             # 倒计时秒数，留出换姿势和挪位置的时间
 BASE    = "/root/rubcheck/samples"
+VOICE   = "/root/rubcheck/voice"
+REFDIR  = "/root/rubcheck/ref"
+THUMB_W, THUMB_H = 176, 132
+VOLUME  = 85
 
 CLASSES = [
     (0, "NO HANDS",     "move hands away"),
@@ -41,12 +45,75 @@ print("mode=%s round=%s 采集 %dx%d 模型输入 %d" % (mode, rnd, CAP_W, CAP_H
 disp = display.Display()
 DW, DH = disp.width(), disp.height()
 cam = camera.Camera(CAP_W, CAP_H, clf.input_format())
-time.sleep(1.0)
-for _ in range(4):
-    cam.read()
+
+# ---- 语音提示：只能有一个音频输出实例，所以单例 + 分块喂数据，不阻塞画面 ----
+_pcm, _queue, _player = {}, bytearray(), None
 
 
-def paint(frame, l1, l2, big, color, bar=None):
+def _load_wav(path):
+    b = open(path, "rb").read()
+    i = b.find(b"data")
+    return b[i + 8:] if i > 0 else b[44:]
+
+
+def voice_init():
+    global _player
+    if not os.path.isdir(VOICE):
+        print("没有语音目录，跳过语音", flush=True)
+        return
+    for f in os.listdir(VOICE):
+        if f.endswith(".wav"):
+            _pcm[f[:-4]] = _load_wav(os.path.join(VOICE, f))
+    try:
+        os.system("amixer -c 0 sset 'RX LEFT DIG GAIN' 75 >/dev/null 2>&1")
+        os.system("amixer -c 0 sset 'RX RIGHT DIG GAIN' 75 >/dev/null 2>&1")
+        os.system("amixer -c 0 sset 'DAC MUTE' on >/dev/null 2>&1")
+        _player = audio.Player("", 48000, audio.Format.FMT_S16_LE, 1, False)
+        print("语音就绪 %d 段，音量 %d" % (len(_pcm), _player.volume(VOLUME)), flush=True)
+    except Exception as e:
+        print("音频初始化失败：%s" % e, flush=True)
+        _player = None
+
+
+def say(key):
+    """排入一段提示音；新提示直接打断未播完的旧提示。"""
+    global _queue
+    if _player is not None and key in _pcm:
+        _queue = bytearray(_pcm[key])
+
+
+def pump():
+    """每次刷新画面时喂一点音频数据过去。"""
+    global _queue
+    if _player is None or not _queue:
+        return
+    try:
+        free = _player.get_remaining_frames()
+        if free <= 0:
+            return
+        n = min(len(_queue), _player.frame_size(free))
+        if n > 0:
+            _player.play(bytes(_queue[:n]))
+            del _queue[:n]
+    except Exception:
+        _queue = bytearray()
+
+
+voice_init()
+
+
+def load_ref(cid):
+    """参考图：标准姿势的示范照，倒计时时显示在角落。"""
+    p = "%s/cls%d.jpg" % (REFDIR, cid)
+    if not os.path.exists(p):
+        return None
+    try:
+        return image.load(p).resize(THUMB_W, THUMB_H)
+    except Exception:
+        return None
+
+
+def paint(frame, l1, l2, big, color, bar=None, thumb=None):
     v = frame.resize(DW, DH)
     v.draw_rect(0, 0, DW, 92, image.COLOR_BLACK, -1)
     v.draw_string(12, 4,  l1, color, 2.4)
@@ -57,16 +124,24 @@ def paint(frame, l1, l2, big, color, bar=None):
         v.draw_rect(0, DH - 14, int(DW * bar), 14, color, -1)
     # 取景参考框：希望双手占到这个范围
     v.draw_rect(int(DW * .12), 100, int(DW * .76), DH - 130, image.COLOR_GREEN, 2)
+    if thumb is not None:
+        tx, ty = DW - THUMB_W - 8, DH - THUMB_H - 8
+        v.draw_rect(tx - 3, ty - 3, THUMB_W + 6, THUMB_H + 6, image.COLOR_BLACK, -1)
+        v.draw_image(tx, ty, thumb)
+        v.draw_rect(tx - 3, ty - 3, THUMB_W + 6, THUMB_H + 6, image.COLOR_WHITE, 2)
     disp.show(v)
+    pump()
 
 
-def countdown(l1, l2):
+def countdown(l1, l2, key=None, thumb=None):
+    if key:
+        say(key)
     t_end = time.time() + READY_S
     while True:
         left = t_end - time.time()
         if left <= 0:
             return
-        paint(cam.read(), l1, l2, str(int(left) + 1), image.COLOR_YELLOW)
+        paint(cam.read(), l1, l2, str(int(left) + 1), image.COLOR_YELLOW, None, thumb)
 
 
 def record(cid, name, how):
@@ -77,8 +152,10 @@ def record(cid, name, how):
         for f in os.listdir(d):
             os.remove(os.path.join(d, f))
 
-    countdown("%d %s" % (cid, name), how)
+    countdown("%d %s" % (cid, name), how, "cls%d" % cid, load_ref(cid))
+    say("start")
     t0 = time.time()
+    last_v = -1
     i = 0
     while True:
         el = time.time() - t0
@@ -88,14 +165,39 @@ def record(cid, name, how):
         img.save("%s/s%03d.jpg" % (hidir, i))
         img.resize(S, S, image.Fit.FIT_COVER).save("%s/s%03d.jpg" % (outdir, i))
         i += 1
+        vi = int(el / 3) % len(VARY)
+        if vi != last_v:
+            last_v = vi
+            say("v%d" % vi)
         paint(img, "%d %s  REC %2ds" % (cid, name, int(REC_S - el)),
-              VARY[int(el / 3) % len(VARY)], None, image.COLOR_RED, el / REC_S)
-        time.sleep(FPS_DT)
+              VARY[vi], None, image.COLOR_RED, el / REC_S)
+        t_s = time.time()
+        while time.time() - t_s < FPS_DT:
+            pump()
+            time.sleep(0.01)
+    say("done")
     print("cls%d %s  saved %d" % (cid, name, i), flush=True)
     return i
 
 
-if mode == "aim":
+if mode == "ref":
+    os.makedirs(REFDIR, exist_ok=True)
+    for cid, name, how in CLASSES:
+        if cid == 0:
+            continue
+        countdown("REF %d %s" % (cid, name), how, "cls%d" % cid)
+        img = cam.read()
+        img.save("%s/cls%d.jpg" % (REFDIR, cid))
+        say("done")
+        t_s = time.time()
+        while time.time() - t_s < 1.5:
+            paint(cam.read(), "SAVED cls%d" % cid, name, None, image.COLOR_GREEN)
+        print("ref cls%d 已存" % cid, flush=True)
+    say("all")
+    t_s = time.time()
+    while time.time() - t_s < 3.0:
+        paint(cam.read(), "REF DONE", REFDIR, None, image.COLOR_GREEN)
+elif mode == "aim":
     print("对准模式，60 秒。绿框内应装满双手。", flush=True)
     t_end = time.time() + 60
     while time.time() < t_end:
@@ -110,8 +212,10 @@ else:
     total = 0
     for cid, name, how in CLASSES:
         total += record(cid, name, how)
-    paint(cam.read(), "DONE", "%s  %d imgs" % (rnd, total), None, image.COLOR_GREEN)
-    time.sleep(2.0)
+    say("all")
+    t_s = time.time()
+    while time.time() - t_s < 4.0:
+        paint(cam.read(), "DONE", "%s  %d imgs" % (rnd, total), None, image.COLOR_GREEN)
     print("TOTAL", total, flush=True)
 
 del cam

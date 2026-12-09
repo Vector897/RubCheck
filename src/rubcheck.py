@@ -25,8 +25,10 @@ VOTE_N = 9        # 多帧投票窗口，单帧不可信
 CLS_DT = 0.2      # 分类间隔 5Hz。必须和训练数据的采样率一致 ——
                   # 摄像头能跑 60fps，但 9 帧只覆盖 0.15 秒，相邻帧几乎相同，
                   # 投票起不到去相关作用。5Hz 下 9 帧覆盖 1.8 秒，与离线评估口径一致。
-MOTION_TH = 3.2   # 灰度平均绝对差，低于此视为静止
-GAP_END_S = 3.0   # 手离开或静止超过这么久，判定本次结束
+MOTION_ON  = 3.2  # 进入「在搓」的运动阈值（灰度平均绝对差）
+MOTION_OFF = 2.2  # 退出阈值。两者不同是迟滞，否则在阈值附近会每帧翻转
+MIN_BREAK_S = 0.8 # 停顿超过这么久才算一次中断，避免抖动被记成几十次
+GAP_END_S = 5.0   # 手离开或静止超过这么久，判定本次结束。换步骤要挪手，别设太短
 VOICE  = "/root/rubcheck/voice"
 LOG    = "/root/rubcheck/sessions.jsonl"
 
@@ -121,10 +123,12 @@ while True:
     motion = 0.0 if prev_small is None else float(np.abs(g - prev_small).mean())
     prev_small = g
 
-    active = (cur != 0) and (motion >= MOTION_TH)
+    # 迟滞：已经在搓就用低阈值维持，没在搓要高阈值才启动
+    th = MOTION_OFF if state_rub else MOTION_ON
+    active = (cur != 0) and (motion >= th)
     if active:
         if not state_rub:
-            if run_start is not None:
+            if gap_start is not None and now - gap_start >= MIN_BREAK_S:
                 breaks += 1
             state_rub, run_start, gap_start = True, now, None
         rub_total += dt

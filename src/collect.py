@@ -180,6 +180,13 @@ def record(cid, name, how):
     return i
 
 
+AIM_S = 150.0
+if mode == "aim":
+    try:
+        AIM_S = float(sys.argv[2])
+    except Exception:
+        pass
+
 if mode == "ref":
     os.makedirs(REFDIR, exist_ok=True)
     for cid, name, how in CLASSES:
@@ -198,8 +205,8 @@ if mode == "ref":
     while time.time() - t_s < 3.0:
         paint(cam.read(), "REF DONE", REFDIR, None, image.COLOR_GREEN)
 elif mode == "aim":
-    print("对准模式，60 秒。绿框内应装满双手。", flush=True)
-    t_end = time.time() + 60
+    print("对准模式，%.0f 秒。绿框内应装满双手，并转镜筒直到纹理清晰。" % AIM_S, flush=True)
+    t_end = time.time() + AIM_S
     while time.time() < t_end:
         paint(cam.read(), "AIM", "fill the green box with both hands",
               str(int(t_end - time.time())), image.COLOR_GREEN)

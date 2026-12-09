@@ -197,10 +197,11 @@ if mode == "aim":
 
 if mode == "ref":
     os.makedirs(REFDIR, exist_ok=True)
-    for cid, name, how in CLASSES:
+    todo = CLASSES if only is None else [CLASSES[only]]
+    for cid, name, how in todo:
         if cid == 0:
             continue
-        countdown("REF %d %s" % (cid, name), how, "cls%d" % cid)
+        countdown("REF %d %s" % (cid, name), how, "cls%d" % cid, None, PROTO)
         img = cam.read()
         img.save("%s/cls%d.jpg" % (REFDIR, cid))
         say("done")

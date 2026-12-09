@@ -22,6 +22,69 @@ Unconstrained natural hand-washing motion: 68.1% single-frame, 75.2% voted.
 Runtime: 60 fps display, 5 Hz classification. The classifier head is one 1000×8 matrix
 multiply.
 
+## Where this is used
+
+Hand hygiene is audited today by sending a trained observer to stand and watch. Direct
+observation is the WHO gold standard, which is exactly why it is expensive, intermittent, and
+distorted by the Hawthorne effect — people wash differently when they know someone is
+watching. A fixed device watches every event, costs nothing per observation, and produces a
+record that can be checked afterwards.
+
+| Setting | What the device is for |
+|---|---|
+| Hospital wards, ICU | Compliance auditing at the point of care; evidence for accreditation |
+| Operating theatre | Scrub-in technique, where step coverage matters more than total time |
+| Care homes, eldercare | Staff with high turnover and little time for repeat training |
+| Central kitchens, food service | HACCP hand-washing checkpoints |
+| Pharmaceutical and electronics cleanrooms | Gowning-room hand preparation |
+| Teaching hospitals, nursing schools | Technique coaching with immediate feedback, and objective sign-off |
+| Laboratories | Biosafety routine before and after handling samples |
+
+The same shape of problem — "a human performs a fixed multi-step manual procedure, and
+someone needs to know whether each step actually happened" — appears well beyond hand
+hygiene: glove donning and doffing, equipment pre-use checks, assembly and torque sequences,
+sample handling. Nothing in this pipeline is specific to hands; see *Reuse* below.
+
+## Why this is worth deploying
+
+**It replaces a person, not a form.** The cost of hand-hygiene auditing is the observer's
+time. One device watches a single dispenser continuously, which an observer cannot.
+
+**Running cost is zero.** Inference is entirely on the board: no tokens, no API calls, no
+network required at run time. A site can deploy where there is no reliable network, and the
+operating cost after purchase is electricity.
+
+**Nothing identifiable leaves the device.** Only numbers are written — durations, counts, a
+pass flag. No images are stored or transmitted. In a hospital that is the difference between
+a procurement conversation and a data-protection review.
+
+**The output is auditable evidence, not a score.** Each session yields per-step seconds, the
+longest unbroken stretch, and the interruption count. An inspector can ask "show me last
+Tuesday's night shift" and get rows, not an aggregate someone computed.
+
+**It coaches as well as measures.** The six-box progress bar is live, so the person sees
+which step they have not completed while they can still do it. Measuring compliance and
+improving it are usually separate products; here they are the same device.
+
+## Reuse
+
+The method transfers to any fine-grained manual procedure, and the expensive parts are
+already solved:
+
+- **The capture protocol is the contribution.** "Hold the discriminative contact shape and rub
+  with small movements" is what took this task from 30.5% to 83.5%. The same reasoning applies
+  to any procedure whose steps are motions rather than poses: label the stable contact
+  configuration, not the full motion cycle.
+- **Frozen trunk plus linear head.** No fine-tuning, no model conversion, no Pulsar2. Adapting
+  to a new procedure means recording a few hundred frames per class and refitting a 31 KB
+  matrix — minutes on a laptop, not GPU hours.
+- **The pipeline is eight scripts.** Capture with guidance, clean, augment, extract, fit,
+  export, evaluate on-device. A new procedure reuses all of them unchanged; only the class
+  list and the spoken prompts change.
+- **Per-site retraining is practical.** Because refitting is this cheap, a site can train on
+  its own staff, its own lighting, and its own mounting position instead of hoping a shipped
+  model generalises — which the 68.1% natural-motion number shows is the honest risk.
+
 ## How it works
 
 Two layers.

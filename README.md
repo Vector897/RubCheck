@@ -95,6 +95,11 @@ systemctl start launcher
 | `extract_feats.py` | 板上抽 1000 维特征 |
 | `fit_head.py` / `export_head.py` | 电脑端训练分类头并折叠导出 |
 | `make_voice_pc.ps1` | 合成中文语音提示 |
+| `make_video.py` | 下载屏幕帧序列并合成演示视频 |
+
+`src/experiments/` 下是过程中得出否定结论的实验脚本，保留以便核对 README 中的论断：
+双手关键点探针（重叠时左右手同时检出 0/40）、裁剪扫描（去背景无效甚至略降）、
+运动编码（27.4% → 33.3%，有效但不够）、云端视觉模型判步骤（MiniCPM-V-4.7-35B-A3B 为 37.5%）。
 
 ## 硬件
 

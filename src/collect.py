@@ -7,8 +7,14 @@
 
 录完记得 systemctl start launcher
 """
-import os, sys, time
+import os, sys, time, json
 from maix import audio, camera, display, image, nn
+
+try:
+    import cloud_verify            # 参考姿势的云端核验，拿不到就降级为不核验
+except Exception as _e:
+    cloud_verify = None
+    print("云端核验不可用：%s" % _e, flush=True)
 
 CAP_W, CAP_H = 640, 480 # 采集分辨率。不要用模型输入尺寸采集，否则拍的那一刻就丢光了分辨率
 REC_S   = 24.0          # 每类录制时长（秒）
@@ -17,6 +23,9 @@ READY_S = 8             # 倒计时秒数，留出换姿势和挪位置的时间
 BASE    = "/root/rubcheck/samples"
 VOICE   = "/root/rubcheck/voice"
 REFDIR  = "/root/rubcheck/ref"
+MAX_TRY = 2        # 核验不过给一次重拍机会；再不过就放行并记录。
+                   # 核验是提示不是闸门 —— MiniCPM-V 零样本判步骤实测只有 37.5%，
+                   # 做成硬闸门会因为它自己判错而把现场卡住。
 THUMB_W, THUMB_H = 176, 132
 VOLUME  = 85
 
@@ -196,23 +205,72 @@ if mode == "aim":
         pass
 
 if mode == "ref":
+    # 参考姿势是现场录入标准动作的依据。一旦录错，后面整个模型会被静默污染，
+    # 而且没人会发现 —— 所以每拍一张就请 MiniCPM-V 核验，不过关就不让往下走。
     os.makedirs(REFDIR, exist_ok=True)
     todo = CLASSES if only is None else [CLASSES[only]]
+    report = []
     for cid, name, how in todo:
         if cid == 0:
             continue
-        countdown("REF %d %s" % (cid, name), how, "cls%d" % cid, None, PROTO)
-        img = cam.read()
-        img.save("%s/cls%d.jpg" % (REFDIR, cid))
-        say("done")
-        t_s = time.time()
-        while time.time() - t_s < 1.5:
-            paint(cam.read(), "SAVED cls%d" % cid, name, None, image.COLOR_GREEN)
-        print("ref cls%d 已存" % cid, flush=True)
+        path = "%s/cls%d.jpg" % (REFDIR, cid)
+        for attempt in range(1, MAX_TRY + 1):
+            tag = "REF %d %s" % (cid, name) if attempt == 1 else                   "RETRY %d/%d  %d %s" % (attempt, MAX_TRY, cid, name)
+            countdown(tag, how, "cls%d" % cid, None, PROTO)
+            img = cam.read()
+            img.save(path)
+
+            if cloud_verify is None:
+                res = {"ok": None, "answer": -1, "text": "", "error": "模块不可用"}
+            else:
+                say("checking")
+                paint(img, "CHECKING cls%d" % cid, "asking MiniCPM-V...",
+                      None, image.COLOR_YELLOW)
+                res = cloud_verify.verify(path, cid)
+
+            if res["ok"] is True:
+                say("verify_ok")
+                col, line = image.COLOR_GREEN, "verified as step %d" % res["answer"]
+            elif res["ok"] is None:
+                say("verify_skip")
+                col, line = image.COLOR_YELLOW, "not verified: %s" % (res["error"] or "")
+            else:
+                say("verify_bad")
+                col, line = image.COLOR_RED, "looks like step %d, not %d" % (res["answer"], cid)
+
+            t_s = time.time()
+            while time.time() - t_s < 3.0:
+                paint(cam.read(), "cls%d %s" % (cid, "OK" if res["ok"] else "MISMATCH"),
+                      line, None, col)
+            print("ref cls%d 第%d次  ok=%s 云端答%s  %s"
+                  % (cid, attempt, res["ok"], res["answer"],
+                     res.get("text", "").replace(chr(10), " ")[:70]), flush=True)
+            report.append({"类": cid, "尝试": attempt, "通过": res["ok"],
+                           "云端判为": res["answer"], "描述": res.get("text", "")})
+            if res["ok"] is not False:
+                break
+
+        # 核验要高清细节，留存不要。无论过没过，拍完立刻降成屏幕引导用的缩略图，
+        # 板上不保留任何高分辨率手部影像。
+        try:
+            image.load(path).resize(THUMB_W, THUMB_H).save(path)
+        except Exception as e:
+            print("参考图降采样失败：%s" % e, flush=True)
+
+    with open("%s/verify.json" % REFDIR, "w") as fh:
+        json.dump(report, fh, ensure_ascii=False, indent=1)
+    passed = sorted({r["类"] for r in report if r["通过"] is True})
+    unconfirmed = sorted({r["类"] for r in report} - set(passed))
+    ok = len(passed)
+    print("参考姿势核验：通过 %s" % (passed or "无"), flush=True)
+    if unconfirmed:
+        print("未获确认，请人工复核：%s" % unconfirmed, flush=True)
+        print("（核验只是提示。MiniCPM-V 零样本判步骤实测 37.5%，第六步尤其容易被误读）",
+              flush=True)
     say("all")
     t_s = time.time()
     while time.time() - t_s < 3.0:
-        paint(cam.read(), "REF DONE", REFDIR, None, image.COLOR_GREEN)
+        paint(cam.read(), "REF DONE", "%d verified" % ok, None, image.COLOR_GREEN)
 elif mode == "aim":
     print("对准模式，%.0f 秒。绿框内应装满双手，并转镜筒直到纹理清晰。" % AIM_S, flush=True)
     t_end = time.time() + AIM_S

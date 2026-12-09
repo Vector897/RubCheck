@@ -22,6 +22,9 @@ NEED_STEP  = float(sys.argv[2]) if len(sys.argv) > 2 else 3.0
 HEAD   = "/root/rubcheck/head_lda.npz"
 MODEL  = "/root/models/mobilenet_v2_no_top.mud"
 VOTE_N = 9        # 多帧投票窗口，单帧不可信
+CLS_DT = 0.2      # 分类间隔 5Hz。必须和训练数据的采样率一致 ——
+                  # 摄像头能跑 60fps，但 9 帧只覆盖 0.15 秒，相邻帧几乎相同，
+                  # 投票起不到去相关作用。5Hz 下 9 帧覆盖 1.8 秒，与离线评估口径一致。
 MOTION_TH = 3.2   # 灰度平均绝对差，低于此视为静止
 GAP_END_S = 3.0   # 手离开或静止超过这么久，判定本次结束
 VOICE  = "/root/rubcheck/voice"
@@ -98,17 +101,21 @@ gap_start, prev_small, t_last = None, None, time.time()
 votes = []
 
 print("RubCheck 启动：总时长 %.0fs，每步 %.0fs" % (NEED_TOTAL, NEED_STEP), flush=True)
+t_log, n_frames, n_cls = time.time(), 0, 0
+t_cls, cur = 0.0, 0
 while True:
     img = cam.read()
     now = time.time()
     dt, t_last = now - t_last, now
 
-    cls = int((feature(img) @ W + b).argmax())
-    votes.append(cls)
-    if len(votes) > VOTE_N:
-        votes.pop(0)
-    vals, cnt = np.unique(np.array(votes), return_counts=True)
-    cur = int(vals[cnt.argmax()])
+    if now - t_cls >= CLS_DT:
+        t_cls = now
+        n_cls += 1
+        votes.append(int((feature(img) @ W + b).argmax()))
+        if len(votes) > VOTE_N:
+            votes.pop(0)
+        vals, cnt = np.unique(np.array(votes), return_counts=True)
+        cur = int(vals[cnt.argmax()])
 
     g = gray_small(img)
     motion = 0.0 if prev_small is None else float(np.abs(g - prev_small).mean())
@@ -141,7 +148,7 @@ while True:
                 fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
             print(rec, flush=True)
             rub_total, breaks, longest, step_t, run_start, announced = reset()
-            state_rub, gap_start, votes = False, None, []
+            state_rub, gap_start, votes, cur = False, None, [], 0
 
     ok_all = rub_total >= NEED_TOTAL and all(step_t[i] >= NEED_STEP for i in range(1, 7))
     if ok_all and not announced:
@@ -171,3 +178,10 @@ while True:
                       image.COLOR_BLACK if f >= 1.0 else image.COLOR_WHITE, 1.6)
     disp.show(v)
     pump()
+
+    n_frames += 1
+    if now - t_log >= 2.0:
+        print("画面%.0ffps 分类%.1fHz  当前=%-9s 运动=%4.1f  累计=%4.1fs  各步=%s"
+              % (n_frames / (now - t_log), n_cls / (now - t_log), NAMES[cur], motion,
+                 rub_total, [round(step_t[i], 1) for i in range(1, 7)]), flush=True)
+        t_log, n_frames, n_cls = now, 0, 0

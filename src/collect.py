@@ -49,6 +49,13 @@ only  = int(sys.argv[3]) if len(sys.argv) > 3 else None
 # 轮次名里带 _n 表示自然版，否则是约束版（只保持接触形态做小幅动作）
 PROTO = "natural" if rnd.endswith("_n") else "small"
 
+# 云端探测必须放在摄像头和 NPU 实例化之前。实测：先初始化多媒体再发第一次 HTTPS 请求，
+# 会稳定失败在 SSLCertVerificationError；而初始化之前先成功发过一次，之后就一直正常。
+CLOUD_OK, CLOUD_ERR = (False, "未启用")
+if mode == "ref" and cloud_verify is not None:
+    CLOUD_OK, CLOUD_ERR = cloud_verify.probe_isolated()
+    print("云端核验 %s %s" % ("就绪" if CLOUD_OK else "不可用", CLOUD_ERR or ""), flush=True)
+
 clf = nn.SelfLearnClassifier(model="/root/models/mobilenet_v2_no_top.mud")
 S = clf.input_width()
 print("mode=%s round=%s 采集 %dx%d 模型输入 %d" % (mode, rnd, CAP_W, CAP_H, S), flush=True)
@@ -209,23 +216,18 @@ if mode == "ref":
     # 而且没人会发现 —— 所以每拍一张就请 MiniCPM-V 核验，不过关就不让往下走。
     os.makedirs(REFDIR, exist_ok=True)
     # 先把云端连接建起来：有问题要在开头就暴露，不要等拍完第一张才发现
-    if cloud_verify is not None:
-        okp, errp = cloud_verify.probe()
-        if okp:
-            print("云端核验就绪，模型 %s" % cloud_verify.MODEL, flush=True)
-        else:
-            # 可达性只判一次。连不上就整轮不核验，不要每一步都让人等着撞墙
-            print("云端连不上，本轮不做核验：%s" % errp, flush=True)
-            say("verify_skip")
-            t_s = time.time()
-            while time.time() - t_s < 3.0:
-                paint(cam.read(), "NO CLOUD", "enrollment will not be verified",
-                      None, image.COLOR_YELLOW)
-            cloud_verify = None
+    if not CLOUD_OK:
+        # 可达性在开头已经判过一次。连不上就整轮不核验，不要每一步都让人等着撞墙
+        say("verify_skip")
+        t_s = time.time()
+        while time.time() - t_s < 3.0:
+            paint(cam.read(), "NO CLOUD", "enrollment will not be verified",
+                  None, image.COLOR_YELLOW)
+        cloud_verify = None
     todo = CLASSES if only is None else [CLASSES[only]]
     report = []
     for cid, name, how in todo:
-        if cid == 0:
+        if cid in (0, 7):          # 空场景和「乱动」没有标准姿势，不参与核验
             continue
         path = "%s/cls%d.jpg" % (REFDIR, cid)
         for attempt in range(1, MAX_TRY + 1):
@@ -240,7 +242,7 @@ if mode == "ref":
                 say("checking")
                 paint(img, "CHECKING cls%d" % cid, "asking MiniCPM-V...",
                       None, image.COLOR_YELLOW)
-                res = cloud_verify.verify(path, cid)
+                res = cloud_verify.verify_isolated(path, cid)
 
             if res["ok"] is True:
                 say("verify_ok")

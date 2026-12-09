@@ -98,7 +98,49 @@ def verify(path, step, retries=3, timeout=60):
             "tokens": 0, "error": last}
 
 
+def verify_isolated(path, step, timeout=90):
+    """在子进程里做云端核验。
+
+    为什么不在主进程直接调：主程序加载了摄像头、NPU、显示、音频之后，
+    第一次 HTTPS 请求会稳定失败在 SSLCertVerificationError，而同样的调用
+    在独立进程里从未失败过。逐项排除了摄像头、NPU、显示、音频播放、内存压力、
+    文件描述符、调用顺序，都不是原因。与其继续猜，不如把网络调用隔离出去 ——
+    这本身也是更稳的结构。代价是每次多约 0.5 秒进程启动，整轮只调六次。
+    """
+    import subprocess
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        r = subprocess.run([sys.executable, os.path.join(here, "cloud_verify.py"),
+                            path, str(step)],
+                           capture_output=True, text=True, timeout=timeout)
+        out = r.stdout or ""
+        i, j_ = out.find("{"), out.rfind("}")
+        if i >= 0 and j_ > i:
+            return json.loads(out[i:j_ + 1])
+        return {"ok": None, "answer": -1, "text": "", "latency": 0.0,
+                "tokens": 0, "error": "子进程无输出 rc=%s" % r.returncode}
+    except Exception as e:
+        return {"ok": None, "answer": -1, "text": "", "latency": 0.0,
+                "tokens": 0, "error": "%s: %s" % (type(e).__name__, str(e)[:60])}
+
+
+def probe_isolated(timeout=30):
+    r = verify_isolated.__globals__  # 仅为保持模块自洽
+    import subprocess
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        p = subprocess.run([sys.executable, os.path.join(here, "cloud_verify.py"), "--probe"],
+                           capture_output=True, text=True, timeout=timeout)
+        return "PROBE_OK" in (p.stdout or ""), (p.stdout or p.stderr or "").strip()[-80:]
+    except Exception as e:
+        return False, "%s: %s" % (type(e).__name__, str(e)[:60])
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--probe":
+        ok, err = probe()
+        print("PROBE_OK" if ok else "PROBE_FAIL %s" % err)
+        sys.exit(0 if ok else 1)
     p, st = sys.argv[1], int(sys.argv[2])
     r = verify(p, st)
     print(json.dumps(r, ensure_ascii=False, indent=1))

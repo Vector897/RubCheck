@@ -19,6 +19,9 @@ from maix import audio, camera, display, image, nn
 
 NEED_TOTAL = float(sys.argv[1]) if len(sys.argv) > 1 else 20.0
 NEED_STEP  = float(sys.argv[2]) if len(sys.argv) > 2 else 3.0
+# 第三个参数给出录屏帧率（如 10），则把屏幕合成画面存成图序列，供事后合成演示视频
+REC_FPS    = float(sys.argv[3]) if len(sys.argv) > 3 else 0.0
+REC_DIR    = "/root/rubcheck/rec"
 HEAD   = "/root/rubcheck/head_lda.npz"
 MODEL  = "/root/models/mobilenet_v2_no_top.mud"
 VOTE_N = 9        # 多帧投票窗口，单帧不可信
@@ -31,6 +34,11 @@ MIN_BREAK_S = 0.8 # 停顿超过这么久才算一次中断，避免抖动被记
 GAP_END_S = 5.0   # 手离开或静止超过这么久，判定本次结束。换步骤要挪手，别设太短
 VOICE  = "/root/rubcheck/voice"
 LOG    = "/root/rubcheck/sessions.jsonl"
+
+if REC_FPS > 0:
+    os.makedirs(REC_DIR, exist_ok=True)
+    for f in os.listdir(REC_DIR):
+        os.remove(os.path.join(REC_DIR, f))
 
 d = np.load(HEAD)
 W, b = d["W"].astype(np.float32), d["b"].astype(np.float32)
@@ -105,6 +113,7 @@ votes = []
 print("RubCheck 启动：总时长 %.0fs，每步 %.0fs" % (NEED_TOTAL, NEED_STEP), flush=True)
 t_log, n_frames, n_cls = time.time(), 0, 0
 t_cls, cur = 0.0, 0
+t_rec, n_rec = 0.0, 0
 while True:
     img = cam.read()
     now = time.time()
@@ -182,6 +191,11 @@ while True:
                       image.COLOR_BLACK if f >= 1.0 else image.COLOR_WHITE, 1.6)
     disp.show(v)
     pump()
+
+    if REC_FPS > 0 and now - t_rec >= 1.0 / REC_FPS:
+        t_rec = now
+        v.save("%s/f%05d.jpg" % (REC_DIR, n_rec))
+        n_rec += 1
 
     n_frames += 1
     if now - t_log >= 2.0:

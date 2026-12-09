@@ -37,6 +37,8 @@ VARY = ["MOVE LEFT", "MOVE RIGHT", "MOVE UP", "MOVE DOWN",
 mode  = sys.argv[1] if len(sys.argv) > 1 else "aim"
 rnd   = sys.argv[2] if len(sys.argv) > 2 else "train"
 only  = int(sys.argv[3]) if len(sys.argv) > 3 else None
+# 轮次名里带 _n 表示自然版，否则是约束版（只保持接触形态做小幅动作）
+PROTO = "natural" if rnd.endswith("_n") else "small"
 
 clf = nn.SelfLearnClassifier(model="/root/models/mobilenet_v2_no_top.mud")
 S = clf.input_width()
@@ -75,10 +77,14 @@ def voice_init():
         _player = None
 
 
-def say(key):
-    """排入一段提示音；新提示直接打断未播完的旧提示。"""
+def say(key, append=False):
+    """排入一段提示音；默认新提示打断旧提示，append 则接在后面连播。"""
     global _queue
-    if _player is not None and key in _pcm:
+    if _player is None or key not in _pcm:
+        return
+    if append:
+        _queue += _pcm[key]
+    else:
         _queue = bytearray(_pcm[key])
 
 
@@ -133,9 +139,11 @@ def paint(frame, l1, l2, big, color, bar=None, thumb=None):
     pump()
 
 
-def countdown(l1, l2, key=None, thumb=None):
+def countdown(l1, l2, key=None, thumb=None, extra=None):
     if key:
         say(key)
+    if extra:
+        say(extra, append=True)
     t_end = time.time() + READY_S
     while True:
         left = t_end - time.time()
@@ -152,7 +160,7 @@ def record(cid, name, how):
         for f in os.listdir(d):
             os.remove(os.path.join(d, f))
 
-    countdown("%d %s" % (cid, name), how, "cls%d" % cid, load_ref(cid))
+    countdown("%d %s" % (cid, name), how, "cls%d" % cid, load_ref(cid), PROTO)
     say("start")
     t0 = time.time()
     last_v = -1
@@ -165,7 +173,7 @@ def record(cid, name, how):
         img.save("%s/s%03d.jpg" % (hidir, i))
         img.resize(S, S, image.Fit.FIT_COVER).save("%s/s%03d.jpg" % (outdir, i))
         i += 1
-        vi = int(el / 3) % len(VARY)
+        vi = int(el / 3) % len(VARY) if PROTO == "natural" else 7
         if vi != last_v:
             last_v = vi
             say("v%d" % vi)

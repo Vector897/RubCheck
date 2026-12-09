@@ -140,9 +140,17 @@ the local head scored 6/16 and MiniCPM-V-4.7-35B-A3B scored 3/16. The cloud was 
 as the local model precisely where the local model was weakest, so escalation was not shipped.
 Cost was never the blocker: one 640×480 frame costs about 1050 tokens at 0.8 s round trip.
 
-MiniCPM-V was genuinely useful elsewhere: as an independent verifier during data collection it
+MiniCPM-V was genuinely useful elsewhere: as an independent verifier during enrollment it
 caught two labelling errors a human missed — a "step 5" that was actually a fist bump, and a
-"step 4" performed with both palms open.
+"step 4" performed with both palms open. `collect.py ref` now asks it to check every reference
+pose before that pose is accepted as the site's standard. It is advisory, not a gate: at 37.5%
+zero-shot it would otherwise block operators over its own mistakes.
+
+Measured on a full six-step enrollment: it confirmed steps 2, 3, 4 and 5, and flagged 1 and 6.
+Inspecting the images showed both flags were false alarms — the poses were correct. **Step 6
+(fingertips rotating in the opposite palm) it has never once read correctly**, answering 4, 5
+and 2 on three separate attempts; it consistently mistakes the upturned receiving palm for the
+back of a hand. Treat a step-6 flag as noise.
 
 ## Known limits
 

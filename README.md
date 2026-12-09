@@ -1,107 +1,177 @@
 # RubCheck
 
-在松果 CAM（Axera AX630C）上实时核查手消毒六步法：**有没有在搓、搓了多久、中间断没断、六步齐不齐**。
+Real-time verification of the WHO six-step hand rub on a PineaCam (Axera AX630C).
+It reports whether someone is rubbing, for how long, whether they stopped, and which of the
+six steps were actually performed. All inference runs on the board.
 
-全部推理在板上完成，不依赖云端。
+## Measured results
 
-## 实测结果
+Ground-truthed on-device evaluation: the board announces each step on a fixed schedule, the
+person follows it, and the camera captures and classifies live. Ground truth comes from the
+schedule, not from recollection. 308 samples, 8 classes (no-hands + six steps + other),
+chance level 12.5%.
 
-带真值的实机评测：板子按固定时间表报步骤、人跟着做，摄像头实时采集、板上实时推理，
-真值来自时间表而非事后回忆。308 个样本，八分类（无手 + 六步 + 乱动），随机基线 12.5%。
-
-| | 准确率 |
+| | Accuracy |
 |---|---|
-| 单帧 | **88.6%** |
-| 9 帧投票（1.8 秒窗口） | **92.9%** |
+| Single frame | **88.6%** |
+| 9-frame vote (1.8 s window) | **92.9%** |
 
-离线留出集（约束协议，同机位）：单帧 82.9%，9 帧投票 89.6%。
-自然洗手动作（不加约束）：单帧 68.1%，9 帧投票 75.2%。
+Held-out offline set, same protocol and camera position: 82.9% single-frame, 89.6% voted.
+Unconstrained natural hand-washing motion: 68.1% single-frame, 75.2% voted.
 
-性能：画面 60 fps，分类 5 Hz，分类头推理为一次 1000×8 矩阵乘。
+Runtime: 60 fps display, 5 Hz classification. The classifier head is one 1000×8 matrix
+multiply.
 
-## 做法
+## How it works
 
-两层结构。
+Two layers.
 
-**保底层**只判断图像上定义明确、无歧义的事：有没有手、手在不在动、累计搓了多久、
-中断了几次。这一层不碰任何有歧义的判断，所以可靠。
+**The baseline layer** only judges things that are unambiguous in an image: are hands
+present, are they moving, how long has the rubbing accumulated, how many interruptions.
+It touches nothing uncertain, which is why it is reliable.
 
-**判定层**判断当前是六步法的哪一步，按 5 Hz 分类、9 帧滑动投票，每步累计时长达标才记为完成。
+**The step layer** decides which of the six steps is happening. It classifies at 5 Hz with a
+9-frame sliding vote, and credits a step as complete once its accumulated time passes a
+threshold.
 
-特征由板载 NPU 跑冻结的 MobileNetV2 给出（1000 维），分类头是在这些特征上训练的
-线性判别分析（LDA）。标准化与 LDA 都是线性的，可折叠成单个 1000×8 矩阵：
+Features come from a frozen MobileNetV2 running on the board's NPU (1000-dim). The head is a
+linear discriminant analysis fitted on those features. Standardisation and LDA are both
+linear, so they fold into a single matrix:
 
 ```
 scores = ((x - mean) / scale) @ coef.T + intercept
        = x @ W + b,   W = (coef / scale).T,   b = intercept - (mean/scale) @ coef.T
 ```
 
-折叠后与 sklearn 的预测逐条一致，权重 31 KB。**因此不需要任何模型转换工具链**
-（无需 Pulsar2 或在线转换），板上一次 NPU 前向加一次 numpy 矩阵乘即可。
+The folded head reproduces scikit-learn's predictions exactly, sample for sample, and weighs
+31 KB. **No model-conversion toolchain is needed** — no Pulsar2, no online conversion.
+Inference is one NPU forward pass plus one numpy matmul.
 
-## 关键经验
+## What we learned
 
-**准确率的瓶颈是标签，不是模型。** 最初按真实洗手动作采集，逐帧打步骤标签，
-准确率只有 30.5%。原因是六步法的每一步都是连续动作，会扫过多种手型——
-同一次「第四步」录制里相隔 1.5 秒的两帧，一个是双手交扣、一个是双掌摊开，
-逐帧打同一标签大量是错的。
+**The bottleneck was labels, not the model.** The first attempt, capturing natural
+hand-washing motion and labelling every frame with its step, scored 30.5%. Each WHO step is a
+continuous motion that sweeps through many hand shapes: two frames 1.5 seconds apart inside
+one "step 4" recording showed interlocked hands, then two open palms. Labelling every frame
+of a 24-second take with a single class is wrong for a large fraction of those frames.
 
-把采集协议改成「只保持该步骤的判别性接触形态做小幅摩擦，不走完整个动作周期」后，
-同一块板、同一套特征、同一个分类头，准确率升到 83.5%。
+Changing the capture protocol to "hold the discriminative contact shape and rub with small
+movements, do not complete the full motion cycle" raised it to 83.5% — same board, same
+features, same head.
 
-**离线指标与在线实现要对齐口径。** 离线评估用 5 Hz 采样的数据做 9 帧投票，窗口 1.8 秒；
-而摄像头跑 60 fps，同样 9 帧只覆盖 0.15 秒，相邻帧几乎相同，投票起不到去相关作用。
-不实际跑一遍不会发现。
+**Offline metrics and the online implementation must agree on sampling rate.** The offline
+evaluation voted over 9 frames sampled at 5 Hz, a 1.8-second window. The camera runs at
+60 fps, where 9 frames span 0.15 seconds; adjacent frames are nearly identical, so voting
+does nothing to decorrelate errors. The offline number was simply unreachable in the first
+implementation. Only running it on the board exposed this.
 
-**机位角度会抹掉判别特征。** 正上方俯视时，第五步被握住的拇指藏在握它的手里，
-外部相机看不到。改为前倾约 45 度后解决。
+**Camera angle can erase the discriminative feature.** Viewed from directly overhead, the
+thumb being gripped in step 5 is hidden inside the gripping hand. Tilting the mount forward
+to about 45° fixed it.
 
-## 已知局限
+**We tested cloud escalation instead of assuming it.** The obvious architecture is: the local
+model handles easy frames, uncertain ones escalate to a cloud VLM. The LDA margin separates
+cleanly — correct predictions have a median top1−top2 margin of 16.4, wrong ones 4.0 — so a
+threshold of 4.0 isolates the frames the local model is unsure about. On exactly those frames
+the local head scored 6/16 and MiniCPM-V-4.7-35B-A3B scored 3/16. The cloud was half as good
+as the local model precisely where the local model was weakest, so escalation was not shipped.
+Cost was never the blocker: one 640×480 frame costs about 1050 tokens at 0.8 s round trip.
 
-- 自然洗手动作下准确率降到 68.1%（投票后 75.2%）。模型在约束协议上训练，迁移有代价。
-- 第四步（指背在掌心转）与第六步（指尖在掌心转）的判别性接触面被双手自己包住，
-  外部单相机原则上拍不到。离线混淆矩阵中二者互错 36/94；但带真值的实机评测中
-  二者互错为 0，两组证据冲突，需要更大样本判定。
-- 实机评测的错误集中在每段开头手尚未就位的帧。
-- 多帧投票的离线数字在步骤切换瞬间偏乐观，因为评估时投票窗口不跨类别边界。
+MiniCPM-V was genuinely useful elsewhere: as an independent verifier during data collection it
+caught two labelling errors a human missed — a "step 5" that was actually a fist bump, and a
+"step 4" performed with both palms open.
 
-## 运行
+## Known limits
+
+- Accuracy drops to 68.1% (75.2% voted) on unconstrained natural motion. The model is trained
+  on a constrained protocol and transfer has a cost.
+- Steps 4 and 6 press the discriminative contact surface *between* the hands, where no
+  external camera can see it. The offline confusion matrix shows 36 of 94 step-4 frames going
+  to step 6; the ground-truthed on-device run showed none. **The two measurements disagree and
+  we are not drawing a conclusion from either alone.**
+- On-device errors concentrate in the frames at the start of each segment, before the hands
+  are in position.
+- The offline voting numbers are optimistic at step transitions, because the evaluation's
+  voting window never crosses a class boundary.
+- This is a technique-coaching and audit tool. It does not diagnose and does not certify.
+
+## Running it
 
 ```bash
-# 板上
+# on the board
 systemctl stop launcher
-python3 rubcheck.py 20 3        # 总时长要求 20 秒，每步要求 3 秒
+python3 rubcheck.py 20 3        # require 20 s total, 3 s per step
 systemctl start launcher
 ```
 
-每次核查结束写一条记录到 `sessions.jsonl`：
+Each completed session appends one record to `sessions.jsonl`:
 
 ```json
-{"累计揉搓秒": 33.9, "最长连续秒": 15.3, "中断次数": 1,
- "各步秒数": {"掌心": 6.0, "手背": 4.8, "指缝": 3.7,
-              "指背": 10.6, "拇指": 4.8, "指尖": 4.0},
+{"累计揉搓秒": 36.1, "最长连续秒": 36.1, "中断次数": 0,
+ "各步秒数": {"掌心": 5.7, "手背": 5.1, "指缝": 6.1,
+              "指背": 9.2, "拇指": 4.8, "指尖": 4.4},
  "完成步数": 6, "时长达标": true, "六步齐全": true}
 ```
 
-## 文件
+Pass a third argument to record the composed screen at that frame rate, then encode on the
+board and fetch the file:
 
-| 文件 | 用途 |
+```bash
+python3 rubcheck.py 20 3 10
+python3 encode_rec.py 10 /root/rubcheck/demo.mp4
+```
+
+### Reproducing the model
+
+```bash
+# on the board — capture, clean, augment, extract features
+python3 collect.py ref                    # reference pose per step, shown during countdown
+python3 collect.py all train_c            # constrained protocol, 8 classes × 24 s
+python3 collect.py all test_c
+python3 collect.py all test_n             # natural motion, held out for transfer only
+python3 fit_presence.py "train_c" test_c 120
+python3 clean_frames.py "train_c,test_c,test_n"
+python3 augment.py train_c                # refuses to run on a test round
+python3 extract_feats.py "train_c,train_c_aug,test_c,test_n"
+
+# on a workstation — fit, compare, export the 31 KB head
+python src/fit_head.py
+python src/export_head.py
+python src/margin_check.py
+
+# back on the board — ground-truthed evaluation
+python3 live_eval.py 8
+```
+
+Augmentation mirrors horizontally and rotates ±10°. Mirroring is legitimate here: steps 2, 4,
+5 and 6 are asymmetric, and the WHO protocol itself asks for the hands to swap roles, so a
+mirrored sample corresponds to a real half of the procedure. Rotation scales up by 1.16 before
+rotating and crops back, so no blank corners appear — the test set has none, and a model will
+happily learn that artefact as a cue.
+
+## Files
+
+| File | Purpose |
 |---|---|
-| `rubcheck.py` | 主程序，两层核查 |
-| `live_eval.py` | 带真值的实机评测 |
-| `collect.py` | 采样，屏幕与语音引导，约束/自然两种协议 |
-| `augment.py` | 训练集增强，对测试集拒绝执行 |
-| `clean_frames.py` | 用存在性分类器剔除未就位帧 |
-| `extract_feats.py` | 板上抽 1000 维特征 |
-| `fit_head.py` / `export_head.py` | 电脑端训练分类头并折叠导出 |
-| `make_voice_pc.ps1` | 合成中文语音提示 |
-| `make_video.py` | 下载屏幕帧序列并合成演示视频 |
+| `rubcheck.py` | Main program, both layers |
+| `live_eval.py` | Ground-truthed on-device evaluation |
+| `collect.py` | Capture with on-screen and spoken guidance; constrained and natural protocols |
+| `fit_presence.py` | Hands / no-hands prototype classifier |
+| `clean_frames.py` | Drop frames where the hands are not yet in position |
+| `augment.py` | Training-set augmentation; refuses test rounds |
+| `extract_feats.py` | 1000-dim features on the board |
+| `fit_head.py` | Compare heads on held-out sets |
+| `export_head.py` | Fold scaler + LDA into one matrix |
+| `margin_check.py` | Does the confidence margin separate right from wrong answers |
+| `encode_rec.py` | Encode recorded screen frames to mp4 on the board |
+| `make_voice_pc.ps1` | Synthesise the Chinese voice prompts |
 
-`src/experiments/` 下是过程中得出否定结论的实验脚本，保留以便核对 README 中的论断：
-双手关键点探针（重叠时左右手同时检出 0/40）、裁剪扫描（去背景无效甚至略降）、
-运动编码（27.4% → 33.3%，有效但不够）、云端视觉模型判步骤（MiniCPM-V-4.7-35B-A3B 为 37.5%）。
+Spoken prompts are synthesised on a workstation rather than on the board: the board runs in
+vNPU mode and `/root/models/melotts/` ships only the full-NPU decoder, so `nn.MeloTTS` fails
+to load.
 
-## 硬件
+## Hardware
 
-松果 CAM（Sipeed MaixCAM2），Axera AX630C，1GB 内存（512MB 给 Linux，512MB 给 NPU/ISP），
-SC850SL 摄像头，M12 手动对焦定焦镜头。机位：出液口上方前倾约 45 度。
+PineaCam (Sipeed MaixCAM2), Axera AX630C, 1 GB variant — 512 MB for Linux, 512 MB CMM for
+NPU/ISP, 447 MB visible. SC850SL sensor, M12 manual-focus fixed lens. Mounted above the
+dispenser, tilted roughly 45° toward the hands.
